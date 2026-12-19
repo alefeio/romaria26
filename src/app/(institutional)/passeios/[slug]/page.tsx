@@ -3,7 +3,7 @@ import { Section, Button, ImageCarousel } from "@/components/site";
 import { PackageReservationForm } from "@/components/site/PackageReservationForm";
 import { getSessionUserFromCookie } from "@/lib/auth";
 import { formatCalendarDatePt } from "@/lib/format";
-import { getPackageBySlugForPublic, getSiteSettings } from "@/lib/site-data";
+import { getPackageBySlugForPublic, getPackageMetadataBySlugForPublic, getSiteSettings } from "@/lib/site-data";
 
 type Props = { params: Promise<{ slug: string }> };
 
@@ -19,7 +19,7 @@ function formatBrl(value: string): string {
 
 export async function generateMetadata({ params }: Props) {
   const { slug } = await params;
-  const pkg = await getPackageBySlugForPublic(slug);
+  const pkg = await getPackageMetadataBySlugForPublic(slug);
   const settings = await getSiteSettings();
   const site = settings?.siteName ?? "Site";
   if (!pkg) return { title: "Passeio não encontrado" };
