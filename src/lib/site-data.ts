@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import type { PackageStatus } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getPackageRemainingCapacity } from "@/lib/reservations/create-reservation";
@@ -6,7 +7,8 @@ import type { MenuItemPublic, SiteSettingsPublic } from "@/lib/site-types";
 
 export type { MenuItemPublic, SiteSettingsPublic };
 
-export async function getMenuItems(): Promise<MenuItemPublic[]> {
+// Request-local memoization: layouts and metadata can reuse the same public read.
+export const getMenuItems = cache(async (): Promise<MenuItemPublic[]> => {
   try {
   const items = await prisma.siteMenuItem.findMany({
     where: { isVisible: true, parentId: null },
@@ -36,7 +38,7 @@ export async function getMenuItems(): Promise<MenuItemPublic[]> {
   } catch {
     return [];
   }
-}
+});
 
 // --- Settings (para Footer e SEO) ---
 function parseAddresses(value: unknown): { line: string; city: string; state: string; zip: string }[] {
@@ -54,7 +56,7 @@ function parseAddresses(value: unknown): { line: string; city: string; state: st
     }));
 }
 
-export async function getSiteSettings(): Promise<SiteSettingsPublic | null> {
+export const getSiteSettings = cache(async (): Promise<SiteSettingsPublic | null> => {
   try {
     const s = await prisma.siteSettings.findFirst();
     if (!s) return null;
@@ -83,7 +85,7 @@ export async function getSiteSettings(): Promise<SiteSettingsPublic | null> {
   } catch {
     return null;
   }
-}
+});
 
 // --- Sobre (página institucional) ---
 export type AboutForSite = { title: string | null; subtitle: string | null; content: string | null; imageUrl: string | null };
@@ -505,10 +507,11 @@ export type PackagePublicListItem = {
   status: PackageStatus;
   coverImageUrl: string | null;
   galleryImages: string[];
-  remainingPlaces: number | null;
 };
 
-async function toPackagePublicListItem(p: {
+export type PackagePublicDetail = PackagePublicListItem & { remainingPlaces: number | null };
+
+function toPackagePublicListItem(p: {
   id: string;
   name: string;
   slug: string;
@@ -526,8 +529,7 @@ async function toPackagePublicListItem(p: {
   status: PackageStatus;
   coverImageUrl: string | null;
   galleryImages: string[];
-}): Promise<PackagePublicListItem> {
-  const remainingPlaces = await getPackageRemainingCapacity(p.id);
+}): PackagePublicListItem {
   return {
     id: p.id,
     name: p.name,
@@ -546,7 +548,6 @@ async function toPackagePublicListItem(p: {
     status: p.status,
     coverImageUrl: p.coverImageUrl,
     galleryImages: p.galleryImages,
-    remainingPlaces,
   };
 }
 
@@ -557,19 +558,40 @@ export async function getPackagesForPublicSite(): Promise<PackagePublicListItem[
       where: { isActive: true, status: { in: ["OPEN", "SOLD_OUT", "SOON", "CLOSED"] } },
       orderBy: [{ departureDate: "asc" }, { name: "asc" }],
     });
-    return Promise.all(rows.map((p) => toPackagePublicListItem(p)));
+    // Cards and chat never show capacity; avoid capacity reads and expiry writes here.
+    return rows.map(toPackagePublicListItem);
   } catch {
     return [];
   }
 }
 
-export async function getPackageBySlugForPublic(slug: string): Promise<PackagePublicListItem | null> {
+// One request-local package lookup, shared by metadata and the actual detail.
+// No cross-request caching: status, price and capacity can change.
+const findPublicPackageBySlug = cache(async (slug: string) =>
+  prisma.package.findFirst({
+    where: { slug, isActive: true, status: { in: ["OPEN", "SOLD_OUT"] } },
+  })
+);
+
+export async function getPackageMetadataBySlugForPublic(
+  slug: string
+): Promise<Pick<PackagePublicListItem, "name" | "shortDescription" | "departureDate"> | null> {
   try {
-    const p = await prisma.package.findFirst({
-      where: { slug, isActive: true, status: { in: ["OPEN", "SOLD_OUT"] } },
-    });
+    const p = await findPublicPackageBySlug(slug);
     if (!p) return null;
-    return toPackagePublicListItem(p);
+    return { name: p.name, shortDescription: p.shortDescription, departureDate: p.departureDate };
+  } catch {
+    return null;
+  }
+}
+
+export async function getPackageBySlugForPublic(slug: string): Promise<PackagePublicDetail | null> {
+  try {
+    const p = await findPublicPackageBySlug(slug);
+    if (!p) return null;
+    // Preserve the live capacity and automatic expiry path on the reservation form.
+    const remainingPlaces = await getPackageRemainingCapacity(p.id);
+    return { ...toPackagePublicListItem(p), remainingPlaces };
   } catch {
     return null;
   }
